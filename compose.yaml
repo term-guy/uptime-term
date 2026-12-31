@@ -1,6 +1,6 @@
 services:
-  uptime-kuma:
-    image: louislam/uptime-kuma:2
+  uptime-term:
+    image: ghcr.io/term-guy/uptime-term:v0.2.0
     restart: unless-stopped
     volumes:
       - ./data:/app/data

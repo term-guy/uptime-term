@@ -2,215 +2,140 @@
     <img src="./public/icon.svg" width="128" alt="Uptime Kuma Logo" />
 </div>
 
-# Uptime Kuma
+# Uptime Term
 
-Uptime Kuma is an easy-to-use self-hosted monitoring tool.
+Uptime Term is a fork of [Uptime Kuma](https://github.com/louislam/uptime-kuma), the self-hosted monitoring tool by [Louis Lam](https://github.com/louislam). It adds a **mesh**: several servers that monitor each other, check each other's pages, and each show the results of all of them.
 
-<a target="_blank" href="https://github.com/louislam/uptime-kuma"><img src="https://img.shields.io/github/stars/louislam/uptime-kuma?style=flat" /></a> <a target="_blank" href="https://hub.docker.com/r/louislam/uptime-kuma"><img src="https://img.shields.io/docker/pulls/louislam/uptime-kuma" /></a> <a target="_blank" href="https://hub.docker.com/r/louislam/uptime-kuma"><img src="https://img.shields.io/docker/v/louislam/uptime-kuma/2?label=docker%20image%20ver." /></a> <a target="_blank" href="https://github.com/louislam/uptime-kuma"><img src="https://img.shields.io/github/last-commit/louislam/uptime-kuma" /></a> <a target="_blank" href="https://opencollective.com/uptime-kuma"><img src="https://opencollective.com/uptime-kuma/total/badge.svg?label=Open%20Collective%20Backers&color=brightgreen" /></a>
-[![GitHub Sponsors](https://img.shields.io/github/sponsors/louislam?label=GitHub%20Sponsors)](https://github.com/sponsors/louislam)
+> [!NOTE]
+> This is an independent fork, not an official Uptime Kuma release. It is based on Uptime Kuma 3.0.0-beta.4, and the app still shows the Uptime Kuma name and version. Please report problems with this fork [here](https://github.com/term-guy/uptime-term/issues), not to the Uptime Kuma project.
 
-<img src="https://user-images.githubusercontent.com/1336778/212262296-e6205815-ad62-488c-83ec-a5b0d0689f7c.jpg" width="700" alt="Uptime Kuma Dashboard Screenshot" />
+## 🕸️ Mesh
 
-## 🥔 Live Demo
+A single monitoring server cannot tell you that it is down itself, and it cannot tell a dead server from a broken network link. A mesh can:
 
-Try it!
+```mermaid
+graph LR
+    A[server1] <--> B[server2]
+    B <--> C[server3]
+    A <--> C
+```
 
-Demo Server (Location: Frankfurt - Germany): <https://demo.kuma.pet/start-demo>
+- **Servers watch each other.** Every server checks all the others, every 30 seconds by default.
+- **One consolidated view.** The **Servers** page on any server shows who sees whom as up or down, and the monitors of all servers.
+- **Shared page checks.** If server1 monitors 4 pages, server2 monitors 2 and server3 monitors 1, each of them checks all 7. On by default.
+- **One alert, not three.** A server is reported down only when more than half of the servers that answer agree, and one of them sends the alert. If that one stays silent, another takes over.
+- **No central server.** Each server has its own database and keeps working on its own. When a server is down, the others still show its last known results.
 
-It is a temporary live demo, all data will be deleted after 10 minutes. Sponsored by [Uptime Kuma Sponsors](https://github.com/louislam/uptime-kuma#%EF%B8%8F-sponsors).
+### Set up a mesh
 
-> [!WARNING]
-> Be careful - the top result in Google, uptimekuma.co, is not our official website, we don't control the website. I recommend following the installation guide in this GitHub repo.
+Use three or more servers. With only two there is no third opinion, so a broken link between them causes an alert from both sides.
 
-## ⭐ Features
+1. Install Uptime Term on each server, each with its own empty `data` folder. Do not copy one from another mesh server: the copy would have the same identity.
+2. On every server, open **Settings > Servers**, give it a name and enter the same mesh key. **Generate** creates a key on the first server.
+3. On every server, add each of the other servers by its URL.
+4. Choose a notification for each added server. This happens by itself if you have a default notification.
 
-- Monitoring uptime for HTTP(s) / TCP / HTTP(s) Keyword / HTTP(s) Json Query / Websocket / Ping / DNS Record / Push / Steam Game Server / Docker Containers
-- Fancy, Reactive, Fast UI/UX
-- Notifications via Telegram, Discord, Gotify, Slack, Pushover, Email (SMTP), and [90+ notification services, click here for the full list](https://github.com/louislam/uptime-kuma/tree/master/src/components/notifications)
-- 20-second intervals
-- [Multi Languages](https://github.com/louislam/uptime-kuma/tree/master/src/lang)
-- Multiple status pages
-- Map status pages to specific domains
-- Ping chart
-- Certificate info
-- Proxy support
-- 2FA support
+The servers must be able to reach each other's URLs, and their clocks must not differ by more than 5 minutes.
+
+### Shared page checks
+
+HTTP(s), keyword and JSON query monitors are shared. On the other servers they appear as monitors named like `Shop website (server2)`, with their own history.
+
+- The server that owns a page controls it: changes, pauses and deletions there carry over. On the other servers you can pause a copy and choose its notifications, tags and group.
+- Copies do not notify unless you choose a notification for them, so a broken page is reported once, by its owner. If the owner is down, you get an alert about the server but not about its pages.
+- A page that only its owner can reach shows as down on the others. Pause the copies there.
+
+These are never shared:
+
+- pages with a login, a client certificate, custom headers, a request body or a proxy
+- pages checked with a method other than GET or HEAD
+- local addresses such as `localhost`, and names without a dot such as Docker services
+
+To opt a server out, turn off **Settings > Servers > Check each other's pages**. It then stops checking the pages of the others, and they stop checking its pages. The copies are deleted together with their history; the original monitors are not touched.
+
+### Security
+
+- Requests and responses between servers are signed with the mesh key. The key itself is never sent.
+- The data is signed but **not encrypted**. Use HTTPS between the servers.
+- Servers exchange monitor names, results, status messages and the addresses of shared pages. Anyone with the mesh key can read them.
+- When you change the key, the servers report each other as down until all of them have the new one.
 
 ## 🔧 How to Install
 
 ### 🐳 Docker Compose
 
+Create a `compose.yaml`:
+
+```yaml
+services:
+  uptime-term:
+    image: ghcr.io/term-guy/uptime-term:v0.2.0
+    restart: unless-stopped
+    volumes:
+      - ./data:/app/data
+    ports:
+      # <Host Port>:<Container Port>
+      - "3001:3001"
+```
+
 ```bash
-mkdir uptime-kuma
-cd uptime-kuma
-curl -o compose.yaml https://raw.githubusercontent.com/louislam/uptime-kuma/master/compose.yaml
 docker compose up -d
 ```
 
-Uptime Kuma is now running on all network interfaces (e.g. http://localhost:3001 or http://your-ip:3001).
+Uptime Term is now running on all network interfaces (e.g. http://localhost:3001 or http://your-ip:3001). Images are available for amd64 and arm64.
 
 > [!WARNING]
 > File Systems like **NFS** (Network File System) are **NOT** supported. Please map to a local directory or volume.
 
-### 🐳 Docker Command
-
-```bash
-docker run -d --restart=always -p 3001:3001 -v uptime-kuma:/app/data --name uptime-kuma louislam/uptime-kuma:2
-```
-
-Uptime Kuma is now running on all network interfaces (e.g. http://localhost:3001 or http://your-ip:3001).
-
-If you want to limit exposure to localhost only:
-
-```bash
-docker run ... -p 127.0.0.1:3001:3001 ...
-```
-
 ### 💪🏻 Non-Docker
 
-Requirements:
-
-- Platform
-  - ✅ Major Linux distros such as Debian, Ubuntu, Fedora and ArchLinux etc.
-  - ✅ Windows 10 (x64), Windows Server 2012 R2 (x64) or higher
-  - ❌ FreeBSD / OpenBSD / NetBSD
-  - ❌ Replit / Heroku
-- [Node.js](https://nodejs.org/en/download/) >= 20.4
-- [Git](https://git-scm.com/downloads)
-- [pm2](https://pm2.keymetrics.io/) - For running Uptime Kuma in the background
+Requires [Git](https://git-scm.com/downloads) and [Node.js](https://nodejs.org/en/download/) >= 26.2.
 
 ```bash
-git clone https://github.com/louislam/uptime-kuma.git
-cd uptime-kuma
-npm run setup
-
-# Option 1. Try it
-node server/server.js
-
-# (Recommended) Option 2. Run in the background using PM2
-# Install PM2 if you don't have it:
-npm install pm2 -g && pm2 install pm2-logrotate
-
-# Start Server
-pm2 start server/server.js --name uptime-kuma
+git clone https://github.com/term-guy/uptime-term.git
+cd uptime-term
+npm ci
+npm run build
+npm start
 ```
 
-Uptime Kuma is now running on all network interfaces (e.g. http://localhost:3001 or http://your-ip:3001).
+Do not use `npm run setup` from the Uptime Kuma instructions. It downloads the original frontend, without the mesh pages.
 
-More useful PM2 Commands
-
-```bash
-# If you want to see the current console output
-pm2 monit
-
-# If you want to add it to startup
-pm2 startup && pm2 save
-```
-
-### Advanced Installation
-
-If you need more options or need to browse via a reverse proxy, please read:
-
-<https://github.com/louislam/uptime-kuma/wiki/%F0%9F%94%A7-How-to-Install>
+For reverse proxies and other options, see the [Uptime Kuma wiki](https://github.com/louislam/uptime-kuma/wiki). It applies here too, except for the image name and the update steps.
 
 ## 🆙 How to Update
 
-Please read:
+1. Back up the `data` folder.
+2. Change the version in `compose.yaml`.
+3. Run `docker compose up -d`.
 
-<https://github.com/louislam/uptime-kuma/wiki/%F0%9F%86%99-How-to-Update>
+The same steps switch an existing Uptime Kuma installation to Uptime Term. The database is upgraded on the first start, so you need the backup to go back.
 
-## 🆕 What's Next?
+## ⭐ Features from Uptime Kuma
 
-I will assign requests/issues to the next milestone.
+- Monitoring uptime for HTTP(s) / TCP / HTTP(s) Keyword / HTTP(s) Json Query / Websocket / Ping / DNS Record / Push / Steam Game Server / Docker Containers
+- Notifications via Telegram, Discord, Gotify, Slack, Pushover, Email (SMTP), and [90+ notification services](src/components/notifications)
+- [Multi Languages](src/lang) (the mesh pages are in English only)
+- Multiple status pages, which can be mapped to specific domains
+- Ping chart, certificate info, proxy support and 2FA
 
-<https://github.com/louislam/uptime-kuma/milestones>
+## 🛠️ Development
 
-## ❤️ Sponsors
+```bash
+npm ci
+npm run dev
+```
 
-Thank you so much for supporting this project!
+The mesh code is in [`server/mesh`](server/mesh). Its tests start three real servers:
 
-### Special Sponsors
+```bash
+TEST_BACKEND=1 node --import=tsx --import=./test/setup.ts --test test/backend-test/test-mesh.ts test/backend-test/test-mesh-rules.ts
+```
 
-[<img src="https://avatars.githubusercontent.com/u/249862100?s=200&v=4">](https://www.atlascloud.ai/?ref=UZCYBN)
+Pushing a tag such as `v0.2.0` builds the Docker image and publishes it to the GitHub Container Registry.
 
-Atlas Cloud ([https://www.atlascloud.ai](https://www.atlascloud.ai/?ref=UZCYBN)) is sponsoring this project USD 400 per month for using their AI models.
+## ❤️ Credits and License
 
-[![Powered by Atlas Cloud](https://www.atlascloud.ai/oss-program/powered-by-atlas-cloud.svg)](https://www.atlascloud.ai/?ref=UZCYBN)
+Almost everything here is the work of [Louis Lam](https://github.com/louislam) and the [Uptime Kuma contributors](https://github.com/louislam/uptime-kuma/graphs/contributors). If you find it useful, please [star](https://github.com/louislam/uptime-kuma) or [sponsor](https://github.com/sponsors/louislam) the original project.
 
-### Open Collective and GitHub Sponsors
-
-(The list will be cached by GitHub, it may take up 24 hours to be updated)
-
-<img src="https://raw.githubusercontent.com/louislam/uptime-kuma-website/refs/heads/master/sponsors.svg?version=2" alt="Uptime Kuma Sponsors" />
-
-## 🖼 More Screenshots
-
-Light Mode:
-
-<img src="https://uptime.kuma.pet/img/light.jpg" width="512" alt="Uptime Kuma Light Mode Screenshot of how the Dashboard looks" />
-
-Status Page:
-
-<img src="https://user-images.githubusercontent.com/1336778/134628766-a3fe0981-0926-4285-ab46-891a21c3e4cb.png" width="512" alt="Uptime Kuma Status Page Screenshot" />
-
-Settings Page:
-
-<img src="https://github.com/user-attachments/assets/61415d47-c7b6-4a8d-bc7a-14f692697b86" width="400" alt="Uptime Kuma Settings Page Screenshot" />
-
-Telegram Notification Sample:
-
-<img src="https://github.com/user-attachments/assets/97fed671-26d4-4239-91f3-cfa70fdf9d5f" width="400" alt="Uptime Kuma Telegram Notification Sample Screenshot" />
-
-## Motivation
-
-- I was looking for a self-hosted monitoring tool like "Uptime Robot", but it is hard to find a suitable one. One of the closest ones is statping. Unfortunately, it is not stable and no longer maintained.
-- Wanted to build a fancy UI.
-- Learn Vue 3 and vite.js.
-- Show the power of Bootstrap 5.
-- Try to use WebSocket with SPA instead of a REST API.
-- Deploy my first Docker image to Docker Hub.
-
-If you love this project, please consider giving it a ⭐.
-
-## 🗣️ Discussion / Ask for Help
-
-⚠️ For any general or technical questions, please don't send me an email, as I am unable to provide support in that manner. I will not respond if you ask questions there.
-
-I recommend using Google, GitHub Issues, or Uptime Kuma's subreddit for finding answers to your question. If you cannot find the information you need, feel free to ask:
-
-- [GitHub Issues](https://github.com/louislam/uptime-kuma/issues)
-- [Subreddit (r/UptimeKuma)](https://www.reddit.com/r/UptimeKuma/)
-
-My Reddit account: [u/louislamlam](https://reddit.com/u/louislamlam)
-You can mention me if you ask a question on the subreddit.
-
-## Contributions
-
-### Create Pull Requests
-
-Pull requests are awesome.
-To keep reviews fast and effective, please make sure you’ve [read our pull request guidelines](https://github.com/louislam/uptime-kuma/blob/master/CONTRIBUTING.md#can-i-create-a-pull-request-for-uptime-kuma).
-
-### Test Pull Requests
-
-There are a lot of pull requests right now, but I don't have time to test them all.
-
-If you want to help, you can check this:
-<https://github.com/louislam/uptime-kuma/wiki/Test-Pull-Requests>
-
-### Test Beta Version
-
-Check out the latest beta release here: <https://github.com/louislam/uptime-kuma/releases>
-
-### Bug Reports / Feature Requests
-
-If you want to report a bug or request a new feature, feel free to open a [new issue](https://github.com/louislam/uptime-kuma/issues).
-
-### Translations
-
-If you want to translate Uptime Kuma into your language, please visit [Weblate Readme](https://github.com/louislam/uptime-kuma/blob/master/src/lang/README.md).
-
-### Spelling & Grammar
-
-Feel free to correct the grammar in the documentation or code.
-My mother language is not English and my grammar is not that great.
+Released under the [MIT License](LICENSE), like Uptime Kuma.
