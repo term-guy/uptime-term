@@ -14,6 +14,7 @@ import StatusPage from "./pages/StatusPage.vue";
 import Entry from "./pages/Entry.vue";
 import ManageStatusPage from "./pages/ManageStatusPage.vue";
 import AddStatusPage from "./pages/AddStatusPage.vue";
+import Servers from "./pages/Servers.vue";
 import NotFound from "./pages/NotFound.vue";
 import DockerHosts from "./components/settings/Docker.vue";
 import ManageMaintenance from "./pages/ManageMaintenance.vue";
@@ -31,6 +32,7 @@ const Security = () => import("./components/settings/Security.vue");
 import Proxies from "./components/settings/Proxies.vue";
 import About from "./components/settings/About.vue";
 import RemoteBrowsers from "./components/settings/RemoteBrowsers.vue";
+import ServersSettings from "./components/settings/Servers.vue";
 
 const routes = [
     {
@@ -120,6 +122,10 @@ const routes = [
                                 component: RemoteBrowsers,
                             },
                             {
+                                path: "servers",
+                                component: ServersSettings,
+                            },
+                            {
                                 path: "security",
                                 component: Security,
                             },
@@ -136,6 +142,10 @@ const routes = [
                                 component: About,
                             },
                         ],
+                    },
+                    {
+                        path: "/servers",
+                        component: Servers,
                     },
                     {
                         path: "/manage-status-page",

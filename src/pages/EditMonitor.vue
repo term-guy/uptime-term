@@ -34,7 +34,13 @@
                                     v-model="monitor.type"
                                     class="form-select"
                                     data-testid="monitor-type-select"
+                                    :disabled="monitor.type === 'mesh-peer'"
                                 >
+                                    <!-- Created in Settings > Servers, it cannot become another type -->
+                                    <option v-if="monitor.type === 'mesh-peer'" value="mesh-peer">
+                                        {{ $t("meshPeer") }}
+                                    </option>
+
                                     <!-- Unsorted, since HTTP is commonly used -->
                                     <optgroup :label="$t('General Monitor Type')">
                                         <option value="http">HTTP(s)</option>
@@ -194,6 +200,7 @@
                                     monitor.type === 'http' ||
                                     monitor.type === 'keyword' ||
                                     monitor.type === 'json-query' ||
+                                    monitor.type === 'mesh-peer' ||
                                     monitor.type === 'real-browser'
                                 "
                                 class="my-3"
@@ -1830,6 +1837,7 @@
                                     monitor.type === 'keyword' ||
                                     monitor.type === 'json-query' ||
                                     monitor.type === 'redis' ||
+                                    monitor.type === 'mesh-peer' ||
                                     (monitor.type === 'globalping' && monitor.subtype === 'http')
                                 "
                                 class="my-3 form-check"
@@ -1877,7 +1885,7 @@
                                 </div>
                             </div>
 
-                            <div class="my-3 form-check">
+                            <div v-if="monitor.type !== 'mesh-peer'" class="my-3 form-check">
                                 <input
                                     id="upside-down"
                                     v-model="monitor.upsideDown"

@@ -5,6 +5,10 @@
                 <font-awesome-icon icon="stream" />
                 {{ $t("Status Pages") }}
             </router-link>
+            <router-link to="/servers" class="nav-link">
+                <font-awesome-icon icon="link" />
+                {{ $t("Servers") }}
+            </router-link>
             <router-link to="/maintenance" class="nav-link">
                 <font-awesome-icon icon="wrench" />
                 {{ $t("Maintenance") }}
@@ -104,6 +108,9 @@ export default {
                 },
                 "remote-browsers": {
                     title: this.$t("Remote Browsers"),
+                },
+                servers: {
+                    title: this.$t("Servers"),
                 },
                 security: {
                     title: this.$t("Security"),

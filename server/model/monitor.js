@@ -55,6 +55,7 @@ const { HttpsCookieAgent } = require("http-cookie-agent/http");
 const { MonitorStats } = require("../monitor-stats");
 const { readTlsInfo } = require("../monitor-tls");
 const { emitHeartbeat, socketRoom } = require("../heartbeat-emit");
+const { MESH_PEER_TYPE, handlePeerBeat, hasAlerted } = require("../mesh/mesh");
 const { updatePrometheusStats } = require("../prometheus-monitor");
 
 // Last time certificate/domain info was sent to a client, per monitor
@@ -1041,7 +1042,10 @@ class Monitor extends BeanModel {
             if (isImportant) {
                 bean.important = true;
 
-                if (Monitor.isImportantForNotification(isFirstBeat, previousBeat?.status, bean.status)) {
+                if (this.type === MESH_PEER_TYPE) {
+                    // The servers of the mesh decide together, see handlePeerBeat() below
+                    log.debug("monitor", `[${this.name}] notification is up to the mesh`);
+                } else if (Monitor.isImportantForNotification(isFirstBeat, previousBeat?.status, bean.status)) {
                     log.debug("monitor", `[${this.name}] sendNotification`);
                     await Monitor.sendNotification(isFirstBeat, this, bean);
                 } else {
@@ -1070,7 +1074,9 @@ class Monitor extends BeanModel {
                             "monitor",
                             `[${this.name}] sendNotification again: Down Count: ${bean.downCount} | Resend Interval: ${this.resendInterval}`
                         );
-                        await Monitor.sendNotification(isFirstBeat, this, bean);
+                        if (this.type !== MESH_PEER_TYPE || (await hasAlerted(this.id))) {
+                            await Monitor.sendNotification(isFirstBeat, this, bean);
+                        }
 
                         // Reset down count
                         bean.downCount = 0;
@@ -1158,6 +1164,14 @@ class Monitor extends BeanModel {
             }
 
             previousBeat = bean;
+
+            if (this.type === MESH_PEER_TYPE && !this.isStop) {
+                try {
+                    await handlePeerBeat(this, bean);
+                } catch (e) {
+                    log.error("mesh", `[${this.name}] Failed to evaluate alerts: ${e.message}`);
+                }
+            }
 
             if (!this.isStop) {
                 log.debug("monitor", `[${this.name}] SetTimeout for next check.`);
@@ -1549,7 +1563,7 @@ class Monitor extends BeanModel {
      * @param {boolean} isFirstBeat Is this beat the first of this monitor?
      * @param {Monitor} monitor The monitor to send a notification about
      * @param {import("./heartbeat")} bean Status information about monitor
-     * @returns {Promise<void>}
+     * @returns {Promise<boolean>} False if there were notifications to send and all of them failed
      */
     static async sendNotification(isFirstBeat, monitor, bean) {
         if (!isFirstBeat || bean.status === DOWN) {
@@ -1604,6 +1618,7 @@ class Monitor extends BeanModel {
                 }
             }
 
+            let sent = 0;
             for (let notification of notificationList) {
                 try {
                     await Notification.send(
@@ -1612,12 +1627,15 @@ class Monitor extends BeanModel {
                         monitor.toJSON(preloadData, false),
                         heartbeatJSON
                     );
+                    sent++;
                 } catch (e) {
                     log.error("monitor", "Cannot send notification to " + notification.name);
                     log.error("monitor", e);
                 }
             }
+            return sent > 0 || notificationList.length === 0;
         }
+        return true;
     }
 
     /**

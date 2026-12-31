@@ -199,6 +199,7 @@ const { resetChrome } = require("./monitor-types/real-browser-monitor-type");
 const { EmbeddedMariaDB } = require("./embedded-mariadb");
 const { SetupDatabase } = require("./setup-database");
 const { chartSocketHandler } = require("./socket-handlers/chart-socket-handler");
+const { meshSocketHandler } = require("./socket-handlers/mesh-socket-handler");
 
 app.use(express.json());
 
@@ -364,6 +365,9 @@ app.use(function (req, res, next) {
     // MCP Router, a TypeScript module, so `require` hands back its namespace
     const mcpRouter = require("./routers/mcp-router").default;
     app.use(mcpRouter);
+
+    // Mesh Router, for the other servers of the mesh
+    app.use(require("./routers/mesh-router").default);
 
     // Status Page Router
     const statusPageRouter = require("./routers/status-page-router");
@@ -1433,6 +1437,10 @@ app.use(function (req, res, next) {
         remoteBrowserSocketHandler(socket);
         generalSocketHandler(socket, server);
         chartSocketHandler(socket);
+        meshSocketHandler(socket, async (monitorID) => {
+            await server.sendUpdateMonitorIntoList(socket, monitorID);
+            await startMonitor(socket.userID, monitorID);
+        });
 
         log.debug("server", "added all socket handlers");
 
