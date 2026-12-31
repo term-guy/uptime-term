@@ -56,6 +56,7 @@ const { MonitorStats } = require("../monitor-stats");
 const { readTlsInfo } = require("../monitor-tls");
 const { emitHeartbeat, socketRoom } = require("../heartbeat-emit");
 const { MESH_PEER_TYPE, handlePeerBeat, hasAlerted } = require("../mesh/mesh");
+const { removePeerPages } = require("../mesh/pages");
 const { updatePrometheusStats } = require("../prometheus-monitor");
 
 // Last time certificate/domain info was sent to a client, per monitor
@@ -2206,8 +2207,15 @@ class Monitor extends BeanModel {
             delete server.monitorList[monitorID];
         }
 
+        const type = await R.getCell("SELECT type FROM monitor WHERE id = ? ", [monitorID]);
+
         // Delete from database
         await R.exec("DELETE FROM monitor WHERE id = ? ", [monitorID]);
+
+        if (type === MESH_PEER_TYPE) {
+            // The pages it brought along go with it
+            await removePeerPages(Number(monitorID));
+        }
     }
 
     /**

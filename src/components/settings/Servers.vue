@@ -14,6 +14,12 @@
                 <div class="form-text">{{ $t("meshKeyDescription") }}</div>
             </div>
 
+            <div class="mb-3 form-check form-switch">
+                <input id="mesh-share-pages" v-model="sharePages" type="checkbox" class="form-check-input" />
+                <label for="mesh-share-pages" class="form-check-label">{{ $t("meshSharePages") }}</label>
+                <div class="form-text">{{ $t("meshSharePagesDescription") }}</div>
+            </div>
+
             <button type="submit" class="btn btn-primary me-2" :disabled="processing">{{ $t("Save") }}</button>
             <button v-if="!key" type="button" class="btn btn-normal" @click="generateKey">{{ $t("Generate") }}</button>
         </form>
@@ -118,6 +124,7 @@ export default {
             name: "",
             key: "",
             savedKey: "",
+            sharePages: true,
             peers: [],
             newPeer: this.emptyPeer(),
             selectedPeer: null,
@@ -129,6 +136,7 @@ export default {
         this.request("getMeshSettings", {}, (res) => {
             this.name = res.name;
             this.key = res.key;
+            this.sharePages = res.sharePages;
             this.savedKey = res.key;
             this.peers = res.peers;
         });
@@ -183,7 +191,8 @@ export default {
         },
 
         save() {
-            this.request("saveMeshSettings", { name: this.name, key: this.key }, (res) => {
+            const data = { name: this.name, key: this.key, sharePages: this.sharePages };
+            this.request("saveMeshSettings", data, (res) => {
                 this.$root.toastRes(res);
                 this.reloadPeers();
             });

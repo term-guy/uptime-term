@@ -85,6 +85,7 @@
                                 <tr>
                                     <th>{{ $t("Name") }}</th>
                                     <th>{{ $t("Status") }}</th>
+                                    <th v-if="hasChecks">{{ $t("meshCheckedBy") }}</th>
                                     <th>{{ $t("Uptime") }} (24h)</th>
                                     <th>{{ $t("Ping") }}</th>
                                     <th>{{ $t("DateTime") }}</th>
@@ -104,6 +105,18 @@
                                         <span v-else class="badge rounded-pill bg-secondary">
                                             {{ $t("filterActivePaused") }}
                                         </span>
+                                    </td>
+                                    <td v-if="hasChecks">
+                                        <span
+                                            v-for="check in monitor.checks"
+                                            :key="check.nodeId"
+                                            class="badge rounded-pill me-1"
+                                            :class="checkClass(check.status)"
+                                            :title="check.msg"
+                                        >
+                                            {{ check.name }}
+                                        </span>
+                                        <span v-if="monitor.checks.length === 0" class="text-secondary">—</span>
                                     </td>
                                     <td>{{ percent(monitor.uptime24) }}</td>
                                     <td>{{ monitor.ping === null ? "—" : `${Math.round(monitor.ping)} ms` }}</td>
@@ -155,6 +168,14 @@ export default {
                 }
             }
             return [...list.values()].sort((a, b) => a.name.localeCompare(b.name));
+        },
+
+        /**
+         * Does any server check a page of another one?
+         * @returns {boolean} True if the column is needed
+         */
+        hasChecks() {
+            return this.nodes.some((node) => node.monitors.some((monitor) => monitor.checks.length > 0));
         },
     },
 
@@ -208,6 +229,15 @@ export default {
                 maintenance: "bg-maintenance",
                 unknown: "bg-secondary",
             }[status];
+        },
+
+        /**
+         * Badge color of the result of one check
+         * @param {number|null} status Heartbeat status
+         * @returns {string} CSS class
+         */
+        checkClass(status) {
+            return ["bg-danger", "bg-primary", "bg-warning", "bg-maintenance"][status] ?? "bg-secondary";
         },
 
         /**

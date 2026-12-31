@@ -8,6 +8,10 @@
                         <div class="col-md-6">
                             <h2 class="mb-2">{{ $t("General") }}</h2>
 
+                            <div v-if="isEdit && monitor.config?.meshPage" class="alert alert-warning" role="alert">
+                                {{ $t("meshPageNotice", [monitor.config.meshPage.ownerName]) }}
+                            </div>
+
                             <i18n-t
                                 v-if="monitor.type === 'globalping'"
                                 keypath="GlobalpingMonitorDescription"

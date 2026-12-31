@@ -9,6 +9,14 @@ import { MonitorStats } from "../monitor-stats";
 import checkVersion from "../check-version";
 import { callPeer, MIN_KEY_LENGTH, normalizePeerUrl, type MeshTarget } from "./protocol";
 import { decideDownAction, tally, type Vote } from "./quorum";
+import {
+    getSharedPages,
+    isPageSharingEnabled,
+    parsePageLink,
+    removePeerPages,
+    syncPeerPages,
+    type MeshPage,
+} from "./pages";
 
 /** Monitor type of a check that watches another server of the mesh */
 export const MESH_PEER_TYPE = "mesh-peer";
@@ -46,12 +54,23 @@ const sharedMonitorSchema = z.object({
     ...beatFields,
 });
 
+/** Result of checking a page that belongs to another server */
+const pageCheckSchema = z.object({
+    ownerId: z.string(),
+    monitorId: z.number(),
+    active: z.boolean(),
+    ...beatFields,
+});
+
 const stateSchema = z.object({
     nodeId: z.string().min(1).max(64),
     name: z.string(),
     version: z.string(),
     peers: z.array(peerLinkSchema),
     monitors: z.array(sharedMonitorSchema),
+    // Missing in the first version of the mesh. Each page is validated when it is copied.
+    pages: z.array(z.unknown()).default([]),
+    pageChecks: z.array(pageCheckSchema).default([]),
 });
 
 const pingSchema = z.object({ nodeId: z.string() });
@@ -67,6 +86,7 @@ const observationSchema = z.object({
 
 export type MeshState = z.infer<typeof stateSchema>;
 type PeerLink = z.infer<typeof peerLinkSchema>;
+type PageCheckResult = z.infer<typeof pageCheckSchema>;
 type Observation = z.infer<typeof observationSchema>;
 
 /** Everything known about one peer, by monitor id */
@@ -94,6 +114,7 @@ interface MonitorRow {
     ping: number | null;
     msg: string | null;
     time: string | null;
+    config: string | null;
 }
 
 /** The parts of a monitor bean used here */
@@ -175,8 +196,9 @@ async function requireMeshKey(): Promise<string> {
  * Save the name and key of this server
  * @param name Display name
  * @param key Shared key, empty to leave the mesh
+ * @param sharePages Check the pages of the other servers, and let them check ours
  */
-export async function saveMeshSettings(name: unknown, key: unknown): Promise<void> {
+export async function saveMeshSettings(name: unknown, key: unknown, sharePages: boolean): Promise<void> {
     const cleanName = String(name ?? "")
         .trim()
         .slice(0, 100);
@@ -186,7 +208,11 @@ export async function saveMeshSettings(name: unknown, key: unknown): Promise<voi
     }
     await Settings.set("meshNodeName", cleanName, "mesh");
     await Settings.set("meshKey", cleanKey, "mesh");
+    await Settings.set("meshSharePages", sharePages, "mesh");
     stateCache = null;
+    if (!sharePages) {
+        await removePeerPages();
+    }
 }
 
 /**
@@ -252,7 +278,7 @@ async function saveRecord(monitorId: number, record: PeerRecord): Promise<void> 
 async function getMonitorRows(): Promise<MonitorRow[]> {
     // One index lookup per monitor, a GROUP BY would scan the whole heartbeat table
     return (await R.getAll(
-        `SELECT m.id, m.name, m.type, m.url, m.active, m.\`interval\`, m.ignore_tls,
+        `SELECT m.id, m.name, m.type, m.url, m.active, m.\`interval\`, m.ignore_tls, m.config,
                 h.status, h.ping, h.msg, h.time
          FROM monitor m
          LEFT JOIN heartbeat h ON h.id = (
@@ -297,13 +323,21 @@ async function buildState(): Promise<MeshState> {
     const stats = MonitorStats.getCached(rows.map((row) => row.id));
     const peers: PeerLink[] = [];
     const monitors: MeshState["monitors"] = [];
+    const pageChecks: PageCheckResult[] = [];
 
     for (const row of rows) {
         const common = { name: row.name, active: Boolean(row.active), ...toBeatFields(row) };
+        const link = parsePageLink(row.config);
+        if (link) {
+            // Belongs to another server, only our result is of interest
+            const { name: _name, ...result } = common;
+            pageChecks.push({ ...result, ownerId: link.nodeId, monitorId: link.monitorId });
+            continue;
+        }
         if (row.type === MESH_PEER_TYPE) {
             peers.push({ ...common, nodeId: (await getRecord(row.id)).nodeId, url: row.url ?? "" });
         } else {
-            // Names and results only: no URLs, hosts or credentials leave this server
+            // Names and results only. What the others need to check a page is in `pages`.
             monitors.push({ ...common, id: row.id, type: row.type, uptime24: stats[row.id]?.uptime24 ?? null });
         }
     }
@@ -314,6 +348,8 @@ async function buildState(): Promise<MeshState> {
         version: checkVersion.version,
         peers,
         monitors,
+        pages: (await getSharedPages()) satisfies MeshPage[],
+        pageChecks,
     };
 }
 
@@ -365,6 +401,11 @@ export async function checkPeer(monitor: PeerMonitor) {
     if (isNewIdentity || Date.now() - record.savedAt > SNAPSHOT_SAVE_INTERVAL_MS) {
         await saveRecord(monitor.id, record);
     }
+
+    // In the background, adding many pages takes longer than a check should
+    syncPeerPages(monitor.id, state, state.pages).catch((e) => {
+        log.error("mesh", `[${monitor.name}] Failed to update its pages: ${e.message}`);
+    });
 
     return { name: state.name, version: state.version, ping };
 }
@@ -558,6 +599,9 @@ export interface Observer {
     time: string | null;
 }
 
+/** Monitor of a node, with the results of the other servers that check it too */
+export type OverviewMonitor = MeshState["monitors"][number] & { checks: Observer[] };
+
 export interface OverviewNode {
     key: string;
     nodeId: string | null;
@@ -568,7 +612,7 @@ export interface OverviewNode {
     version: string | null;
     status: NodeStatus;
     observers: Observer[];
-    monitors: MeshState["monitors"];
+    monitors: OverviewMonitor[];
     /** When the monitors were received (ms), null for this server */
     receivedAt: number | null;
     /** The monitors are old, the node does not answer at the moment */
@@ -609,7 +653,7 @@ export async function getOverview(): Promise<OverviewNode[]> {
             version: own.version,
             status: "up",
             observers: [],
-            monitors: own.monitors,
+            monitors: own.monitors.map((monitor) => ({ ...monitor, checks: [] })),
             receivedAt: null,
             stale: false,
         },
@@ -637,7 +681,7 @@ export async function getOverview(): Promise<OverviewNode[]> {
             version: record.snapshot?.version ?? null,
             status: "unknown",
             observers: row.active ? [{ nodeId: own.nodeId, name: own.name, ...toBeatFields(row) }] : [],
-            monitors: record.snapshot?.monitors ?? [],
+            monitors: (record.snapshot?.monitors ?? []).map((monitor) => ({ ...monitor, checks: [] })),
             receivedAt: record.receivedAt,
             stale: !isLive,
         };
@@ -681,6 +725,22 @@ export async function getOverview(): Promise<OverviewNode[]> {
                 msg: peer.msg,
                 time: peer.time,
             });
+        }
+    }
+
+    const monitorsByOwner = new Map<string, OverviewMonitor>();
+    for (const node of nodes) {
+        for (const monitor of node.monitors) {
+            monitorsByOwner.set(`${node.nodeId}/${monitor.id}`, monitor);
+        }
+    }
+    for (const state of [own, ...liveStates]) {
+        for (const { ownerId, monitorId, active, ...result } of state.pageChecks) {
+            if (active) {
+                monitorsByOwner
+                    .get(`${ownerId}/${monitorId}`)
+                    ?.checks.push({ nodeId: state.nodeId, name: state.name, ...result });
+            }
         }
     }
 
@@ -767,3 +827,5 @@ export async function addPeer(input: Record<string, unknown>, userId: unknown): 
     stateCache = null;
     return bean.id;
 }
+
+export { isPageSharingEnabled };

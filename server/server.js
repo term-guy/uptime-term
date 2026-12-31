@@ -199,6 +199,7 @@ const { resetChrome } = require("./monitor-types/real-browser-monitor-type");
 const { EmbeddedMariaDB } = require("./embedded-mariadb");
 const { SetupDatabase } = require("./setup-database");
 const { chartSocketHandler } = require("./socket-handlers/chart-socket-handler");
+const { parsePageLink } = require("./mesh/pages");
 const { meshSocketHandler } = require("./socket-handlers/mesh-socket-handler");
 
 app.use(express.json());
@@ -855,6 +856,14 @@ app.use(function (req, res, next) {
 
                 // Check if this is a group monitor
                 const monitor = await R.findOne("monitor", " id = ? ", [monitorID]);
+
+                // It would come back with the next check of its server
+                const pageLink = parsePageLink(monitor?.config);
+                if (pageLink) {
+                    throw new Error(
+                        `This page belongs to ${pageLink.ownerName}. Pause it here, or delete it on that server.`
+                    );
+                }
 
                 // Log with context about deletion type
                 if (monitor && monitor.type === "group") {
@@ -1653,6 +1662,10 @@ async function startMonitors() {
     }
 
     for (let monitor of list) {
+        // Replaced or deleted while the earlier ones were starting
+        if (server.monitorList[monitor.id] !== monitor) {
+            continue;
+        }
         try {
             await monitor.start(io);
         } catch (e) {

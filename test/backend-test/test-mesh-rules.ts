@@ -8,6 +8,7 @@ import {
     signRequest,
     verifyRequest,
 } from "../../server/mesh/protocol";
+import { isShareableUrl, parsePageLink, toSharedPage } from "../../server/mesh/pages";
 import { combineStatus } from "../../server/mesh/mesh";
 import { DOWN, MAINTENANCE, UP } from "../../src/util";
 
@@ -99,6 +100,79 @@ describe("normalizePeerUrl()", () => {
     test("rejects anything but plain http(s) URLs", () => {
         for (const url of ["", "server2", "ftp://a.example.com", "https://user:pass@a.example.com"]) {
             assert.throws(() => normalizePeerUrl(url));
+        }
+    });
+});
+
+describe("mesh pages", () => {
+    const row = {
+        id: 1,
+        name: "Shop",
+        active: 1,
+        type: "http",
+        url: "https://shop.example.com/",
+        method: "get",
+        interval: 60,
+        retry_interval: 60,
+        maxretries: 0,
+        timeout: 48,
+        maxredirects: 10,
+        accepted_statuscodes_json: '["200-299"]',
+        keyword: null,
+        invert_keyword: 0,
+        json_path: null,
+        json_path_operator: null,
+        expected_value: null,
+        ignore_tls: 0,
+        upside_down: 0,
+        cache_bust: 0,
+        ip_family: null,
+        retry_only_on_status_code_failure: 0,
+        config: "{}",
+    };
+
+    test("shares a plain page", () => {
+        assert.strictEqual(toSharedPage(row)?.check.method, "GET");
+        assert.ok(toSharedPage({ ...row, headers: "{ }", body: "", auth_method: "" }));
+    });
+
+    test("keeps everything with a possible secret or side effect", () => {
+        for (const change of [
+            { auth_method: "basic" },
+            { headers: '{"X-Token":"abc"}' },
+            { body: "{}" },
+            { proxy_id: 1 },
+            { method: "POST" },
+            { type: "ping" },
+            { url: "https://user:pass@shop.example.com/" },
+        ]) {
+            assert.strictEqual(toSharedPage({ ...row, ...change }), null, JSON.stringify(change));
+        }
+        const leaked = toSharedPage({ ...row, basic_auth_pass: "leftover", bearer_token: "leftover" });
+        assert.ok(!JSON.stringify(leaked).includes("leftover"));
+    });
+
+    test("does not pass on the page of another server", () => {
+        const meshPage = { peerId: 1, nodeId: "a", ownerName: "a", monitorId: 2, ownerActive: true };
+        const config = JSON.stringify({ meshPage });
+        assert.deepStrictEqual(parsePageLink(config), meshPage);
+        assert.strictEqual(toSharedPage({ ...row, config }), null);
+    });
+
+    test("does not share addresses that only work locally", () => {
+        for (const host of [
+            "localhost:3000",
+            "127.0.0.1",
+            "127.1",
+            "[::1]",
+            "web:80",
+            "host.docker.internal",
+            "a.localhost",
+        ]) {
+            assert.strictEqual(isShareableUrl(`http://${host}/`), false, host);
+        }
+        for (const host of ["example.com", "192.168.1.10:8080", "[2001:db8::1]"]) {
+            assert.strictEqual(isShareableUrl(`http://${host}/`), true, host);
         }
     });
 });

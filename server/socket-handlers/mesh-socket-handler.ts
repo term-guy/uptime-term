@@ -7,6 +7,7 @@ import {
     getMeshKey,
     getNodeName,
     getOverview,
+    isPageSharingEnabled,
     listPeers,
     saveMeshSettings,
 } from "../mesh/mesh";
@@ -45,11 +46,12 @@ export function meshSocketHandler(
     on("getMeshSettings", async () => ({
         name: await getNodeName(),
         key: (await getMeshKey()) ?? "",
+        sharePages: await isPageSharingEnabled(),
         peers: await listPeers(),
     }));
 
     on("saveMeshSettings", async (data) => {
-        await saveMeshSettings(data.name, data.key);
+        await saveMeshSettings(data.name, data.key, data.sharePages !== false);
         return { msg: "Saved.", msgi18n: true };
     });
 

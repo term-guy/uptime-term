@@ -3,11 +3,12 @@ import assert from "node:assert";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { io, type Socket } from "socket.io-client";
-import type { MeshState, OverviewNode } from "../../server/mesh/mesh";
+import type { OverviewNode } from "../../server/mesh/mesh";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const username = "meshadmin";
@@ -34,6 +35,10 @@ const nodes: Node[] = [];
 const alerts: Alert[] = [];
 let webhook: http.Server;
 let webhookUrl: string;
+/** Loopback pages are not shared, so these are served on a real address of this machine */
+let pageServer: http.Server;
+let pageUrl: string;
+let failingPath = "";
 /** Link from alpha to gamma, so it can be cut without stopping gamma */
 let link: net.Server;
 let linkSockets: net.Socket[] = [];
@@ -176,6 +181,52 @@ async function view(viewer: Node, name: string): Promise<OverviewNode | undefine
     return list.find((node: OverviewNode) => node.name === name);
 }
 
+/**
+ * Settings of a page monitor, as the edit form sends them
+ * @param name Name
+ * @param url URL
+ * @param overrides Changed fields
+ * @returns Monitor
+ */
+function pageMonitor(name: string, url: string, overrides = {}) {
+    return {
+        type: "http",
+        name,
+        url,
+        method: "GET",
+        interval: 1,
+        retryInterval: 1,
+        resendInterval: 0,
+        maxretries: 0,
+        timeout: 5,
+        maxredirects: 10,
+        accepted_statuscodes: ["200-299"],
+        conditions: [],
+        kafkaProducerBrokers: [],
+        kafkaProducerSaslOptions: {},
+        rabbitmqNodes: [],
+        notificationIDList: {},
+        ...overrides,
+    };
+}
+
+/**
+ * Get the names of all page monitors of a server
+ * @param node Server
+ * @returns Ids by name
+ */
+async function listPages(node: Node): Promise<Map<string, number>> {
+    const list = new Promise<Record<string, { id: number; name: string; type: string }>>((resolve) => {
+        node.socket.once("monitorList", resolve);
+    });
+    await call(node, "getMonitorList");
+    return new Map(
+        Object.values(await list)
+            .filter((monitor) => monitor.type === "http" && monitor.name.startsWith("page"))
+            .map((monitor) => [monitor.name, monitor.id])
+    );
+}
+
 /** Wait for more checks, so a wrong or second alert had its chance */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 8000));
 
@@ -257,6 +308,8 @@ describe("mesh of three servers", { timeout: 300000 }, () => {
         link?.close();
         webhook?.closeAllConnections();
         webhook?.close();
+        pageServer?.closeAllConnections();
+        pageServer?.close();
         for (const name of names) {
             fs.rmSync(dataDir(name), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
         }
@@ -278,24 +331,7 @@ describe("mesh of three servers", { timeout: 300000 }, () => {
         const beta = nodes[1];
         const { monitor } = await call(beta, "getMonitor", 1);
         const secretUrl = `${webhookUrl}/secret-path`;
-        await call(beta, "add", {
-            type: "http",
-            name: "shop",
-            url: secretUrl,
-            method: "GET",
-            interval: 1,
-            retryInterval: 1,
-            resendInterval: 0,
-            maxretries: 0,
-            timeout: 5,
-            maxredirects: 10,
-            accepted_statuscodes: ["200-299"],
-            conditions: [],
-            kafkaProducerBrokers: [],
-            kafkaProducerSaslOptions: {},
-            rabbitmqNodes: [],
-            notificationIDList: {},
-        });
+        await call(beta, "add", pageMonitor("shop", secretUrl));
         assert.strictEqual(monitor.type, "mesh-peer");
 
         for (const node of nodes) {
@@ -311,6 +347,111 @@ describe("mesh of three servers", { timeout: 300000 }, () => {
         const { nodes: overview } = await call(nodes[0], "getMeshOverview", {});
         assert.strictEqual(overview.length, 3);
         assert.ok(!JSON.stringify(overview).includes("secret-path"), "monitor URLs stay on their server");
+        assert.deepStrictEqual(alerts, []);
+    });
+
+    test("every server also checks the pages of the others", async (t) => {
+        const address = Object.values(os.networkInterfaces())
+            .flat()
+            .find((entry) => entry?.family === "IPv4" && !entry.internal)?.address;
+        if (!address) {
+            t.skip("needs a network address other than loopback");
+            return;
+        }
+        pageServer = http.createServer((request, response) => {
+            response.statusCode = failingPath && request.url === failingPath ? 500 : 200;
+            response.end("OK");
+        });
+        await new Promise<void>((resolve) => pageServer.listen(0, address, resolve));
+        pageUrl = `http://${address}:${(pageServer.address() as net.AddressInfo).port}`;
+
+        const ids: Record<string, number> = {};
+        for (const [index, count] of [4, 2, 1].entries()) {
+            for (let i = 1; i <= count; i++) {
+                const name = `page-${names[index]}-${i}`;
+                ids[name] = (await call(nodes[index], "add", pageMonitor(name, `${pageUrl}/${name}`))).monitorID;
+            }
+        }
+        await call(
+            nodes[0],
+            "add",
+            pageMonitor("page-private", `${pageUrl}/private`, {
+                authMethod: "basic",
+                basic_auth_user: "u",
+                basic_auth_pass: "p",
+            })
+        );
+
+        // 4 + 2 + 1 everywhere, and the page with a login only on its own server
+        await until("all pages are everywhere", async () => {
+            const sizes = await Promise.all(nodes.map(async (node) => (await listPages(node)).size));
+            return sizes[0] === 8 && sizes[1] === 7 && sizes[2] === 7;
+        });
+        await settle();
+        assert.deepStrictEqual(
+            await Promise.all(nodes.map(async (node) => (await listPages(node)).size)),
+            [8, 7, 7],
+            "copies are not copied again"
+        );
+
+        // The overview lists a page once, with the results of the others
+        await until("the results are shared", async () => {
+            const page = (await view(nodes[2], "alpha"))?.monitors.find((entry) => entry.name === "page-alpha-1");
+            return page?.checks.length === 2 && page.checks.every((check) => check.status === 1);
+        });
+        const { nodes: overview } = await call(nodes[1], "getMeshOverview", {});
+        const all = overview.flatMap((node: OverviewNode) => node.monitors.map((monitor) => monitor.name));
+        assert.strictEqual(all.filter((name: string) => name === "page-alpha-1").length, 1);
+        assert.ok(!all.some((name: string) => name.includes("(")));
+
+        // Copies do not notify, so a broken page is not reported three times
+        const copyId = (await listPages(nodes[1])).get("page-alpha-1 (alpha)")!;
+        const { monitor: copy } = await call(nodes[1], "getMonitor", copyId);
+        assert.deepStrictEqual(copy.notificationIDList, {});
+        failingPath = "/page-alpha-1";
+        await until("the others see the broken page", async () => {
+            const page = (await view(nodes[1], "alpha"))?.monitors.find((entry) => entry.name === "page-alpha-1");
+            return page?.checks.length === 2 && page.checks.every((check) => check.status === 0);
+        });
+        failingPath = "";
+
+        // Deleting a copy is refused, a local change to the check is undone
+        const refused = await nodes[1].socket.emitWithAck("deleteMonitor", copyId, false);
+        assert.match(refused.msg, /belongs to alpha/);
+        await call(nodes[1], "editMonitor", { ...copy, url: `${pageUrl}/changed` });
+        await until("the local change is undone", async () => {
+            return (await call(nodes[1], "getMonitor", copyId)).monitor.url === `${pageUrl}/page-alpha-1`;
+        });
+
+        // Changes, pauses and deletions of the owner arrive
+        const { monitor: original } = await call(nodes[0], "getMonitor", ids["page-alpha-1"]);
+        await call(nodes[0], "editMonitor", { ...original, name: "page-renamed" });
+        await call(nodes[0], "pauseMonitor", ids["page-alpha-2"]);
+        await call(nodes[0], "deleteMonitor", ids["page-alpha-3"], false);
+        await until("the changes arrive", async () => {
+            const pages = await listPages(nodes[1]);
+            const pausedId = pages.get("page-alpha-2 (alpha)")!;
+            return (
+                pages.get("page-renamed (alpha)") === copyId &&
+                !pages.has("page-alpha-3 (alpha)") &&
+                (await call(nodes[1], "getMonitor", pausedId)).monitor.active === false
+            );
+        });
+
+        // A local pause survives further checks
+        await call(nodes[1], "pauseMonitor", copyId);
+        await settle();
+        assert.strictEqual((await call(nodes[1], "getMonitor", copyId)).monitor.active, false);
+
+        // Switched off on gamma: it checks its own page only, and nobody else checks that one
+        await call(nodes[2], "saveMeshSettings", { name: "gamma", key, sharePages: false });
+        await until("gamma is on its own", async () => {
+            const sizes = await Promise.all(nodes.map(async (node) => (await listPages(node)).size));
+            return sizes[0] === 6 && sizes[1] === 5 && sizes[2] === 1;
+        });
+        assert.strictEqual((await call(nodes[2], "getMeshSettings", {})).sharePages, false);
+        await call(nodes[2], "saveMeshSettings", { name: "gamma", key, sharePages: true });
+        await until("gamma is back", async () => (await listPages(nodes[2])).size === 6);
         assert.deepStrictEqual(alerts, []);
     });
 
@@ -347,7 +488,16 @@ describe("mesh of three servers", { timeout: 300000 }, () => {
             const entry = (await view(viewer, "beta"))!;
             assert.strictEqual(entry.status, "down");
             assert.strictEqual(entry.stale, true);
-            assert.ok((entry.monitors as MeshState["monitors"]).some((monitor) => monitor.name === "shop"));
+            assert.ok(entry.monitors.some((monitor) => monitor.name === "shop"));
+
+            // Its pages are still checked by the two servers that are left
+            if (pageUrl) {
+                const page = entry.monitors.find((monitor) => monitor.name === "page-beta-1")!;
+                assert.deepStrictEqual(
+                    page.checks.map((check) => check.status),
+                    [1, 1]
+                );
+            }
         }
 
         beta.child = await startProcess(beta.name, beta.port);
